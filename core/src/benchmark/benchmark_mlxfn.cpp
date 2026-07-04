@@ -425,25 +425,39 @@ int main(int argc, char *argv[]) {
   double p95_ms = sorted_times[static_cast<int>(num_steps * 0.95)];
   double p99_ms = sorted_times[static_cast<int>(num_steps * 0.99)];
 
+  auto prefill_sorted = prefill_times_ms;
+  std::sort(prefill_sorted.begin(), prefill_sorted.end());
+  double prefill_min_ms = prefill_sorted.front();
+  double prefill_max_ms = prefill_sorted.back();
+  double prefill_median_ms = prefill_sorted[num_steps / 2];
+  double prefill_p95_ms = prefill_sorted[static_cast<int>(num_steps * 0.95)];
+  double prefill_p99_ms = prefill_sorted[static_cast<int>(num_steps * 0.99)];
+  double prefill_steps_per_sec = num_steps / prefill_total_elapsed_s;
+
   // ── Results ─────────────────────────────────────────────────────────
   printf("\n");
   printf("═══════════════════════════════════════════════════════════════\n");
-  printf("  Results\n");
+  printf("  Results (Target: 25 steps/s, 40 ms/step for real-time)\n");
   printf("═══════════════════════════════════════════════════════════════\n");
-  printf("  Prefill Avg: %.1f ms/step\n", prefill_avg_ms);
-  printf("  Generate Avg:%.1f ms/step\n", avg_ms);
-  printf("───────────────────────────────────────────────────────────────\n");
-  printf("  Total:       %d steps in %.1fs\n", num_steps, total_elapsed_s);
-  printf("  Throughput:  %.1f steps/s\n", steps_per_sec);
-  printf("  Median:      %.1f ms/step\n", median_ms);
-  printf("  Min:         %.1f ms/step\n", min_ms);
-  printf("  Max:         %.1f ms/step\n", max_ms);
-  printf("  P95:         %.1f ms/step\n", p95_ms);
-  printf("  P99:         %.1f ms/step\n", p99_ms);
-  printf("───────────────────────────────────────────────────────────────\n");
-  printf("  Target:      25 steps/s, 40 ms/step for real-time\n");
-  printf("  Status:      %s\n",
-         avg_ms <= 40.0 ? "✅ WITHIN BUDGET" : "❌ EXCEEDS BUDGET");
+  printf("  PREFILL:\n");
+  printf("    Avg:       %.1f ms/step\n", prefill_avg_ms);
+  printf("    Median:    %.1f ms/step\n", prefill_median_ms);
+  printf("    Min:       %.1f ms/step\n", prefill_min_ms);
+  printf("    Max:       %.1f ms/step\n", prefill_max_ms);
+  printf("    P95:       %.1f ms/step\n", prefill_p95_ms);
+  printf("    P99:       %.1f ms/step\n", prefill_p99_ms);
+  printf("    Throughput:%.1f steps/s\n", prefill_steps_per_sec);
+  printf("    Status:    %s\n", prefill_avg_ms <= 40.0 ? "✅ WITHIN BUDGET" : "❌ EXCEEDS BUDGET");
+  printf("  ─────────────────────────────────────────────────────────────\n");
+  printf("  GENERATE:\n");
+  printf("    Avg:       %.1f ms/step\n", avg_ms);
+  printf("    Median:    %.1f ms/step\n", median_ms);
+  printf("    Min:       %.1f ms/step\n", min_ms);
+  printf("    Max:       %.1f ms/step\n", max_ms);
+  printf("    P95:       %.1f ms/step\n", p95_ms);
+  printf("    P99:       %.1f ms/step\n", p99_ms);
+  printf("    Throughput:%.1f steps/s\n", steps_per_sec);
+  printf("    Status:    %s\n", avg_ms <= 40.0 ? "✅ WITHIN BUDGET" : "❌ EXCEEDS BUDGET");
   printf("═══════════════════════════════════════════════════════════════\n");
 
   // ── Save audio to WAV ───────────────────────────────────────────────

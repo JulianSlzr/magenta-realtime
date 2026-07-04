@@ -57,9 +57,8 @@ def main():
         f"  {'Date':<20}"
         f"{'Model':<48}"
         f"{'SHA':<9}"
-        f"{'Avg(Pre)':>9}"
-        f"{'Avg(Gen)':>9}"
-        f"{'Speedup':>9}"
+        f"{'Stage':<10}"
+        f"{'Avg':>7}"
         f"{'Med':>7}"
         f"{'P95':>7}"
         f"{'P99':>7}"
@@ -71,9 +70,8 @@ def main():
         f"  {'─' * 19} "
         f"{'─' * 47} "
         f"{'─' * 8} "
-        f"{'─' * 8} "
-        f"{'─' * 8} "
-        f"{'─' * 8} "
+        f"{'─' * 9} "
+        f"{'─' * 6} "
         f"{'─' * 6} "
         f"{'─' * 6} "
         f"{'─' * 6} "
@@ -83,24 +81,35 @@ def main():
 
     for i, r in enumerate(records):
         lat = r.get("latency", {})
-        status_icon = "✅" if r.get("status") == "WITHIN BUDGET" else "❌"
-        pre_ms = lat.get('prefill_avg_ms', 0)
-        gen_ms = lat.get('avg_ms', 0)
-        speedup = (gen_ms / pre_ms) if pre_ms > 0 else 0.0
-        line = (
+        pre_status_val = lat.get("prefill_status", r.get("status", ""))
+        gen_status_val = lat.get("status", r.get("status", ""))
+        pre_icon = "✅" if pre_status_val == "WITHIN BUDGET" else "❌" if pre_status_val == "EXCEEDS BUDGET" else "❔"
+        gen_icon = "✅" if gen_status_val == "WITHIN BUDGET" else "❌" if gen_status_val == "EXCEEDS BUDGET" else "❔"
+
+        print(
             f"  {r['timestamp']:<20}"
             f"{r['model_name']:<48}"
             f"{r['git_sha']:<9}"
-            f"{pre_ms:>8.1f} "
-            f"{gen_ms:>8.1f} "
-            f"{speedup:>8.2f}x"
+            f"{'Prefill':<10}"
+            f"{lat.get('prefill_avg_ms', 0):>7.1f} "
+            f"{lat.get('prefill_median_ms', 0):>6.1f} "
+            f"{lat.get('prefill_p95_ms', 0):>6.1f} "
+            f"{lat.get('prefill_p99_ms', 0):>6.1f} "
+            f"{lat.get('prefill_steps_per_sec', 0):>6.1f} "
+            f" {pre_icon} {pre_status_val}"
+        )
+        print(
+            f"  {'':<20}"
+            f"{'':<48}"
+            f"{'':<9}"
+            f"{'Generate':<10}"
+            f"{lat.get('avg_ms', 0):>7.1f} "
             f"{lat.get('median_ms', 0):>6.1f} "
             f"{lat.get('p95_ms', 0):>6.1f} "
             f"{lat.get('p99_ms', 0):>6.1f} "
             f"{lat.get('steps_per_sec', 0):>6.1f} "
-            f" {status_icon} {r.get('status', '')}"
+            f" {gen_icon} {gen_status_val}"
         )
-        print(line)
 
         # Optional info lines
         chip = r.get("chip", "")

@@ -73,30 +73,38 @@ def run_cmd(cmd, capture=False):
 def parse_output(text):
     """Extract latency stats and last-10 samples from benchmark stdout."""
     latency = {}
-    for key, pat in [
-        ("prefill_avg_ms", r"Prefill Avg:\s*([\d.]+)\s+ms"),
-        ("avg_ms",        r"Generate Avg:\s*([\d.]+)\s+ms"),
-        ("median_ms",     r"Median:\s+([\d.]+)\s+ms"),
-        ("min_ms",        r"Min:\s+([\d.]+)\s+ms"),
-        ("max_ms",        r"Max:\s+([\d.]+)\s+ms"),
-        ("p95_ms",        r"P95:\s+([\d.]+)\s+ms"),
-        ("p99_ms",        r"P99:\s+([\d.]+)\s+ms"),
-        ("steps_per_sec", r"Throughput:\s+([\d.]+)\s+steps/s"),
-    ]:
-        m = re.search(pat, text)
+    
+    for stage in ["PREFILL", "GENERATE"]:
+        # Find the block for this stage
+        m = re.search(fr"{stage}:\n((?:[ \t]+.*\n)+)", text)
         if m:
-            latency[key] = float(m.group(1))
-
-    status = (
-        "WITHIN BUDGET" if "WITHIN BUDGET" in text else
-        "EXCEEDS BUDGET" if "EXCEEDS BUDGET" in text else
-        "UNKNOWN"
-    )
+            block = m.group(1)
+            prefix = "prefill_" if stage == "PREFILL" else ""
+            
+            for key, pat in [
+                ("avg_ms",        r"Avg:\s*([\d.]+)\s+ms"),
+                ("median_ms",     r"Median:\s*([\d.]+)\s+ms"),
+                ("min_ms",        r"Min:\s*([\d.]+)\s+ms"),
+                ("max_ms",        r"Max:\s*([\d.]+)\s+ms"),
+                ("p95_ms",        r"P95:\s*([\d.]+)\s+ms"),
+                ("p99_ms",        r"P99:\s*([\d.]+)\s+ms"),
+                ("steps_per_sec", r"Throughput:\s*([\d.]+)\s+steps/s"),
+            ]:
+                match = re.search(pat, block)
+                if match:
+                    latency[prefix + key] = float(match.group(1))
+            
+            status_match = re.search(r"Status:\s+(✅ WITHIN BUDGET|❌ EXCEEDS BUDGET)", block)
+            status_val = status_match.group(1) if status_match else "UNKNOWN"
+            if stage == "PREFILL":
+                latency["prefill_status"] = status_val
+            else:
+                latency["status"] = status_val
 
     l_vals = [float(m.group(1)) for m in re.finditer(r"L\[\s*\d+\]\s*=\s*([-\d.]+)", text)]
     r_vals = [float(m.group(1)) for m in re.finditer(r"R\[\s*\d+\]\s*=\s*([-\d.]+)", text)]
 
-    return latency, status, {"L": l_vals[-10:], "R": r_vals[-10:]}
+    return latency, status_val, {"L": l_vals[-10:], "R": r_vals[-10:]}
 
 
 def main():
