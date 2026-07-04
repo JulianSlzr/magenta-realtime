@@ -83,8 +83,6 @@ def main():
         lat = r.get("latency", {})
         pre_status_val = lat.get("prefill_status", r.get("status", ""))
         gen_status_val = lat.get("status", r.get("status", ""))
-        pre_icon = "✅" if pre_status_val == "WITHIN BUDGET" else "❌" if pre_status_val == "EXCEEDS BUDGET" else "❔"
-        gen_icon = "✅" if gen_status_val == "WITHIN BUDGET" else "❌" if gen_status_val == "EXCEEDS BUDGET" else "❔"
 
         print(
             f"  {r['timestamp']:<20}"
@@ -96,7 +94,7 @@ def main():
             f"{lat.get('prefill_p95_ms', 0):>6.1f} "
             f"{lat.get('prefill_p99_ms', 0):>6.1f} "
             f"{lat.get('prefill_steps_per_sec', 0):>6.1f} "
-            f" {pre_icon} {pre_status_val}"
+            f" {pre_status_val}"
         )
         print(
             f"  {'':<20}"
@@ -108,7 +106,7 @@ def main():
             f"{lat.get('p95_ms', 0):>6.1f} "
             f"{lat.get('p99_ms', 0):>6.1f} "
             f"{lat.get('steps_per_sec', 0):>6.1f} "
-            f" {gen_icon} {gen_status_val}"
+            f" {gen_status_val}"
         )
 
         # Optional info lines
