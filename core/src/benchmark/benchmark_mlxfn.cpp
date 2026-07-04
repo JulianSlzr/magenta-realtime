@@ -183,7 +183,8 @@ static std::pair<mx::array, std::vector<mx::array>> run_step(
         &fn,
     const mx::array &cond, float temperature, int top_k, float cfg_musiccoca,
     float cfg_notes, float cfg_drums, const std::vector<mx::array> &neg_arrays,
-    const std::vector<mx::array> &state, int dynamic_rvq_depth) {
+    const std::vector<mx::array> &state, int dynamic_rvq_depth,
+    const mx::array &forced_tokens) {
   std::vector<mx::array> args;
   args.push_back(cond);
   args.push_back(mx::array({temperature}));
@@ -192,8 +193,7 @@ static std::pair<mx::array, std::vector<mx::array>> run_step(
   args.push_back(mx::array({cfg_notes}));
   args.push_back(mx::array({cfg_drums}));
   args.insert(args.end(), neg_arrays.begin(), neg_arrays.end());
-  args.push_back(
-      mx::zeros({1, 0, dynamic_rvq_depth}, mx::int32)); // forced_tokens
+  args.push_back(forced_tokens);
   args.insert(args.end(), state.begin(), state.end());
 
   auto outputs = fn(args);
@@ -274,13 +274,21 @@ int main(int argc, char *argv[]) {
   auto cond = make_cond_input();
   auto neg_arrays = make_neg_inputs();
 
+  mx::array empty_forced_tokens = mx::zeros({1, 0, dynamic_rvq_depth}, mx::int32);
+  
+  std::vector<int> tokens(dynamic_rvq_depth);
+  for(int i=0; i<dynamic_rvq_depth; ++i) {
+      tokens[i] = i * 1024 + 6; // VOCAB_SIZE=1024, NUM_RESERVED_TOKENS-1 = 6
+  }
+  mx::array prefill_forced_tokens = mx::array(tokens.data(), {1, 1, dynamic_rvq_depth}, mx::int32);
+
   // ── Diagnostic: run one step from initial state and print output ────
   {
     printf("[diag] Running diagnostic step from initial state...\n");
     auto [diag_audio, diag_state] =
         run_step(compiled_fn, cond, kDefaultTemperature, kDefaultTopK,
                  kDefaultCfgMusicCoCa, kDefaultCfgNotes, kDefaultCfgDrums,
-                 neg_arrays, initial_state, dynamic_rvq_depth);
+                 neg_arrays, initial_state, dynamic_rvq_depth, empty_forced_tokens);
     mx::eval(diag_audio);
 
     // Print shape and dtype
@@ -319,23 +327,61 @@ int main(int argc, char *argv[]) {
     printf("\n");
   }
 
-  // ── Warmup ──────────────────────────────────────────────────────────
-  printf("[3/4] Warming up (%d steps)...\n", kWarmupSteps);
+  // ── Prefill Benchmark ───────────────────────────────────────────────
+  printf("[3/5] Warming up PREFILL (%d steps)...\n", kWarmupSteps);
   auto state = initial_state;
   for (int i = 0; i < kWarmupSteps; ++i) {
     auto [audio, new_state] =
         run_step(compiled_fn, cond, kDefaultTemperature, kDefaultTopK,
                  kDefaultCfgMusicCoCa, kDefaultCfgNotes, kDefaultCfgDrums,
-                 neg_arrays, state, dynamic_rvq_depth);
+                 neg_arrays, state, dynamic_rvq_depth, prefill_forced_tokens);
     mx::eval(audio);
     mx::eval(new_state);
     state = std::move(new_state);
-    printf("       warmup step %d/%d done\n", i + 1, kWarmupSteps);
   }
   printf("       ✓ Warmed up\n\n");
 
-  // ── Benchmark: per-step latency ─────────────────────────────────────
-  printf("[4/4] Running benchmark (%d steps)...\n", num_steps);
+  printf("[4/5] Running PREFILL benchmark (%d steps)...\n", num_steps);
+  state = initial_state; // reset to initial state
+  std::vector<double> prefill_times_ms;
+  prefill_times_ms.reserve(num_steps);
+  using clock = std::chrono::steady_clock;
+  auto prefill_total_start = clock::now();
+
+  for (int i = 0; i < num_steps; ++i) {
+    auto step_start = clock::now();
+    auto [audio, new_state] =
+        run_step(compiled_fn, cond, kDefaultTemperature, kDefaultTopK,
+                 kDefaultCfgMusicCoCa, kDefaultCfgNotes, kDefaultCfgDrums,
+                 neg_arrays, state, dynamic_rvq_depth, prefill_forced_tokens);
+    mx::eval(audio);
+    mx::eval(new_state);
+    auto step_end = clock::now();
+    double ms = std::chrono::duration<double, std::milli>(step_end - step_start).count();
+    prefill_times_ms.push_back(ms);
+    state = std::move(new_state);
+  }
+
+  auto prefill_total_end = clock::now();
+  double prefill_total_elapsed_s = std::chrono::duration<double>(prefill_total_end - prefill_total_start).count();
+  double prefill_avg_ms = (prefill_total_elapsed_s / num_steps) * 1000.0;
+  
+  // ── Generate Warmup ──────────────────────────────────────────────────
+  printf("\n[5/5] Warming up GENERATE (%d steps)...\n", kWarmupSteps);
+  state = initial_state;
+  for (int i = 0; i < kWarmupSteps; ++i) {
+    auto [audio, new_state] =
+        run_step(compiled_fn, cond, kDefaultTemperature, kDefaultTopK,
+                 kDefaultCfgMusicCoCa, kDefaultCfgNotes, kDefaultCfgDrums,
+                 neg_arrays, state, dynamic_rvq_depth, empty_forced_tokens);
+    mx::eval(audio);
+    mx::eval(new_state);
+    state = std::move(new_state);
+  }
+  printf("       ✓ Warmed up\n\n");
+
+  // ── Generate Benchmark ───────────────────────────────────────────────
+  printf("      Running GENERATE benchmark (%d steps)...\n", num_steps);
   state = initial_state; // reset to initial state
 
   std::vector<double> step_times_ms;
@@ -344,7 +390,6 @@ int main(int argc, char *argv[]) {
   std::vector<mx::array> audio_frames; // collect for WAV export
   audio_frames.reserve(num_steps);
 
-  using clock = std::chrono::steady_clock;
   auto total_start = clock::now();
 
   for (int i = 0; i < num_steps; ++i) {
@@ -353,7 +398,7 @@ int main(int argc, char *argv[]) {
     auto [audio, new_state] =
         run_step(compiled_fn, cond, kDefaultTemperature, kDefaultTopK,
                  kDefaultCfgMusicCoCa, kDefaultCfgNotes, kDefaultCfgDrums,
-                 neg_arrays, state, dynamic_rvq_depth);
+                 neg_arrays, state, dynamic_rvq_depth, empty_forced_tokens);
     mx::eval(audio);
     mx::eval(new_state);
 
@@ -363,8 +408,6 @@ int main(int argc, char *argv[]) {
     step_times_ms.push_back(ms);
     audio_frames.push_back(audio);
     state = std::move(new_state);
-
-    printf("       step %d: %.2f ms\n", i, ms);
   }
 
   auto total_end = clock::now();
@@ -387,9 +430,11 @@ int main(int argc, char *argv[]) {
   printf("═══════════════════════════════════════════════════════════════\n");
   printf("  Results\n");
   printf("═══════════════════════════════════════════════════════════════\n");
+  printf("  Prefill Avg: %.1f ms/step\n", prefill_avg_ms);
+  printf("  Generate Avg:%.1f ms/step\n", avg_ms);
+  printf("───────────────────────────────────────────────────────────────\n");
   printf("  Total:       %d steps in %.1fs\n", num_steps, total_elapsed_s);
   printf("  Throughput:  %.1f steps/s\n", steps_per_sec);
-  printf("  Avg:         %.1f ms/step\n", avg_ms);
   printf("  Median:      %.1f ms/step\n", median_ms);
   printf("  Min:         %.1f ms/step\n", min_ms);
   printf("  Max:         %.1f ms/step\n", max_ms);

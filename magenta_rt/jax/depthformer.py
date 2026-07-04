@@ -395,6 +395,8 @@ class Encoder(nn.Module):
         ),
     ]).make()
 
+  def layer(self, source, training):
+    return self.body.layer(source, training=training)
 
 class MultivariateDecoder(sl.Emitting):
   """A decoder model that generates multivariate sequences.

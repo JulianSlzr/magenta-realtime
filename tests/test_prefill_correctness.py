@@ -104,7 +104,13 @@ class TestPrefillCorrectness(unittest.TestCase):
         print(f"Prefilling {num_prefill_frames} frames...")
         for step in range(num_prefill_frames - 1):
             prev_token = prefill_seq[:, step:step+1, :]
-            y, state = sampler.step(x=self.block, state=state, forced_tokens=prev_token, constants=self.constants)
+            step_constants = self.constants | {'forced_tokens': prev_token}
+            y, state = sampler.step(
+                x=self.block,
+                state=state,
+                training=False,
+                constants=step_constants,
+            )
             mx.eval(y.values, state)
 
         # Seed previous_frame with the last token without calling the model
@@ -121,7 +127,7 @@ class TestPrefillCorrectness(unittest.TestCase):
         # Run 5 more steps (autoregressive)
         outputs_1 = []
         for _ in range(5):
-            y, state = sampler.step(x=self.block, state=state, constants=self.constants)
+            y, state = sampler.step(x=self.block, state=state, training=False, constants=self.constants)
             mx.eval(y.values, state)
             outputs_1.append(np.array(y.values))
 
@@ -131,7 +137,7 @@ class TestPrefillCorrectness(unittest.TestCase):
         # Run 5 steps again from restored state
         outputs_2 = []
         for _ in range(5):
-            y, restored_state = sampler.step(x=self.block, state=restored_state, constants=self.constants)
+            y, restored_state = sampler.step(x=self.block, state=restored_state, training=False, constants=self.constants)
             mx.eval(y.values, restored_state)
             outputs_2.append(np.array(y.values))
 

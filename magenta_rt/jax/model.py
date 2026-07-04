@@ -244,7 +244,7 @@ class MagentaRT2ModelBase(metaclass=abc.ABCMeta):
       )
 
       offset = (
-          np.arange(musiccoca_cfg.rvq_truncation_level)
+          np.arange(musiccoca_cfg.rvq_truncation_level, dtype=np.int32)
           * musiccoca_cfg.per_rvq_vocab_size
       )
 

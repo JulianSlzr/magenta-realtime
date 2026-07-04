@@ -441,11 +441,13 @@ def main(
             dynamic_constants = {
                 "temperature": temperature_arg,
                 "top_k": top_k_arg,
+                "forced_tokens": forced_tokens,
             }
         elif num_cfgs == 1:
             dynamic_constants = {
                 "temperature": temperature_arg,
                 "top_k": top_k_arg,
+                "forced_tokens": forced_tokens,
                 "classifier_free_guidance_scale_musiccoca": cfg_musiccoca_arg,
                 "classifier_free_guidance_negative_musiccoca": sl.Sequence(neg_musiccoca_values, mx.array([[True]], dtype=mx.bool_)),
             }
@@ -453,13 +455,14 @@ def main(
             dynamic_constants = {
                 "temperature": temperature_arg,
                 "top_k": top_k_arg,
+                "forced_tokens": forced_tokens,
                 "classifier_free_guidance_scale_musiccoca": cfg_musiccoca_arg,
                 "classifier_free_guidance_scale_notes": cfg_notes_arg,
                 "classifier_free_guidance_negative_musiccoca": sl.Sequence(neg_musiccoca_values, mx.array([[True]], dtype=mx.bool_)),
                 "classifier_free_guidance_negative_notes": sl.Sequence(neg_notes_values, mx.array([[True]], dtype=mx.bool_)),
             }
 
-        y, new_state, _ = mrt_sampler.step_with_emits(x=x, state=state, constants=dynamic_constants, forced_tokens=forced_tokens, training=False)
+        y, new_state, _ = mrt_sampler.step_with_emits(x=x, state=state, constants=dynamic_constants, training=False)
         new_flat, _ = _flatten_state(new_state)
         y = mx.swapaxes(y.values, -2, -1)  # [B, T, C] -> [B, C, T]
         y = mx.reshape(mx.flatten(y), (1, 2, -1)) # Force physically contiguous memory allocation

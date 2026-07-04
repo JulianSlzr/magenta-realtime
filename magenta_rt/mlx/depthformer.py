@@ -604,7 +604,6 @@ class MultivariateDecoder(sl.Emitting):
       x: sl.Sequence[Any, Any],
       state: sl.State,
       *,
-      forced_tokens = None,
       training: bool = False,
       constants: sl.Constants | None = None,
   ) -> tuple[sl.Sequence[Any, Any], sl.State, sl.Emits]:
@@ -627,6 +626,7 @@ class MultivariateDecoder(sl.Emitting):
         - The updated state of the decoder.
         - Any emitted values for this step (None in this implementation).
     """
+    forced_tokens = (constants or {}).get('forced_tokens')
     rng, previous_frame, temporal_state, step = state
     constants = constants or dict()
     # embedded_frame has shape (B, 1, Q, D)
@@ -684,7 +684,8 @@ class MultivariateDecoder(sl.Emitting):
     # Note: forced_tokens is an MLX-specific feature to allow forcing tokens
     # during step-by-step generation, which is not present in JAX.
     if forced_tokens is not None and forced_tokens.shape[1] > 0:
-      depth_samples = sl.Sequence.from_values(forced_tokens)
+      forced_tokens_uint32 = forced_tokens.astype(mx.uint32)
+      depth_samples = sl.Sequence.from_values(forced_tokens_uint32)
       state = (rng, depth_samples, temporal_state, step + 1)
       return depth_samples, state, None
 
@@ -983,7 +984,6 @@ class StreamingEncoderDecoderSampler(sl.SequenceLayer):
       x: sl.Sequence,
       state: sl.State,
       *,
-      forced_tokens = None,
       training: bool = False,
       constants: sl.Constants | None = None,
   ) -> tuple[sl.Sequence, sl.State]:
@@ -1111,7 +1111,6 @@ class StreamingEncoderDecoderSampler(sl.SequenceLayer):
     sampler_output, sampler_state = self.decoder.step(
         step_input,
         sampler_state,
-        forced_tokens=forced_tokens,
         training=training,
         constants=sampler_constants,
     )

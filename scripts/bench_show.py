@@ -57,7 +57,9 @@ def main():
         f"  {'Date':<20}"
         f"{'Model':<48}"
         f"{'SHA':<9}"
-        f"{'Avg':>7}"
+        f"{'Avg(Pre)':>9}"
+        f"{'Avg(Gen)':>9}"
+        f"{'Speedup':>9}"
         f"{'Med':>7}"
         f"{'P95':>7}"
         f"{'P99':>7}"
@@ -69,7 +71,9 @@ def main():
         f"  {'─' * 19} "
         f"{'─' * 47} "
         f"{'─' * 8} "
-        f"{'─' * 6} "
+        f"{'─' * 8} "
+        f"{'─' * 8} "
+        f"{'─' * 8} "
         f"{'─' * 6} "
         f"{'─' * 6} "
         f"{'─' * 6} "
@@ -80,11 +84,16 @@ def main():
     for r in records:
         lat = r.get("latency", {})
         status_icon = "✅" if r.get("status") == "WITHIN BUDGET" else "❌"
+        pre_ms = lat.get('prefill_avg_ms', 0)
+        gen_ms = lat.get('avg_ms', 0)
+        speedup = (gen_ms / pre_ms) if pre_ms > 0 else 0.0
         line = (
             f"  {r['timestamp']:<20}"
             f"{r['model_name']:<48}"
             f"{r['git_sha']:<9}"
-            f"{lat.get('avg_ms', 0):>6.1f} "
+            f"{pre_ms:>8.1f} "
+            f"{gen_ms:>8.1f} "
+            f"{speedup:>8.2f}x"
             f"{lat.get('median_ms', 0):>6.1f} "
             f"{lat.get('p95_ms', 0):>6.1f} "
             f"{lat.get('p99_ms', 0):>6.1f} "
