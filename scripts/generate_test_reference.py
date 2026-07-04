@@ -60,24 +60,59 @@ _CFG_CONDITIONING = [4, 4, 4]
 NUM_RESERVED_TOKENS = 7  # system.NUM_RESERVED_TOKENS(6) + 1 dropout
 
 
+class TinyV1v5(model.MagentaRT2ModelBase):
+  """Miniature V1v5 matching the MLX test's TinyV1v5.
+
+  Must stay in sync with tests/test_bitlevel_parity.py::TinyV1v5.
+  """
+  encoder_size = model.ModelSpec(
+      num_layers=2, model_dims=128, hidden_dims=512,
+      num_heads=2, dim_per_head=64, ffn_use_gated_activation=False,
+  )
+  decoder_temporal_size = model.ModelSpec(
+      num_layers=2, model_dims=128, hidden_dims=512,
+      num_heads=2, dim_per_head=64, ffn_use_gated_activation=False,
+  )
+  decoder_depth_size = model.ModelSpec(
+      num_layers=2, model_dims=64, hidden_dims=256,
+      num_heads=2, dim_per_head=32, ffn_use_gated_activation=False,
+  )
+
+
 def main():
-    parser = argparse.ArgumentParser(description='Generate JAX fp32 reference data for MLX bit-level parity tests.')
+    import argparse
+    parser = argparse.ArgumentParser(description="Generate JAX reference data for MLX parity testing.")
     parser.add_argument(
-        '--model', default='mrt2_small', type=str,
-        help="Model variant name (e.g. 'mrt2_base', 'mrt2_small'). Default: mrt2_small",
+        "--model", default="mrt2_small", choices=["mrt2_small", "mrt2_base"],
+        help="Model variant to generate full references for (default: mrt2_small)."
     )
+    parser.add_argument("--mock", action="store_true", help="Generate reference data using the lightweight mock TinyV1v5 model instead of production checkpoints.")
+    parser.add_argument("--spectrostream", action="store_true", help="Generate SpectroStream JAX references too.")
     args = parser.parse_args()
+    args.full = not args.mock
 
     print("GPUs Available:", jax.devices())
+    outdir = REPO_ROOT / 'tests' / 'testdata'
+    outdir.mkdir(exist_ok=True)
 
-    # Look up model class from the registry.
-    model_cls = model.get_model_class(args.model)
-    checkpoint_name = f'{args.model}.safetensors'
-    print(f"Using model={args.model}, checkpoint={checkpoint_name}")
+    if args.full:
+        print(f"Generating FULL model references ({args.model}) using production checkpoint...")
+        checkpoint_name = f"{args.model}.safetensors"
+        checkpoint_path = paths.resolve_checkpoint(checkpoint_name)
+        if not checkpoint_path.exists():
+            raise FileNotFoundError(
+                f"Production checkpoint not found at {checkpoint_path}. "
+                f"Please run 'mrt checkpoints download' for {args.model} first."
+            )
+        model_cls = model.get_model_class(args.model)
+        exp = model_cls()
+        exp.compute_dtype = jnp.float32
+    else:
+        print("Generating in-memory MOCK model references...")
+        exp = TinyV1v5()
+        exp.compute_dtype = jnp.float32
 
-    # Float32 compute for parity testing.
-    exp = model_cls()
-    exp.compute_dtype = jnp.float32
+
     depthformer_config = exp.depthformer_config()
     rvq_truncation = exp.spectrostream.rvq_truncation_level
     spectrostream_config = (
@@ -85,22 +120,23 @@ def main():
             rvq_truncation_level=rvq_truncation, use_unique_codes=False,
         )
     )
-    mrt_sampler = system.MagentaRT2Sampler.Config(
+    mrt_system = system.MagentaRT2Sampler.Config(
         depthformer=depthformer_config, spectrostream=spectrostream_config,
     ).make()
 
-    # Load weights.
-    checkpoint = paths.resolve_checkpoint(checkpoint_name)
-    flat_weights = safetensors_flax.load_file(str(checkpoint))
-    nested_dict = {tuple(k.split('/')): v for k, v in flat_weights.items()}
-    all_params = flaxtu.unflatten_dict(nested_dict)
-    print(f"Loaded params from {checkpoint.name}")
 
     rngs = {"params": random.PRNGKey(42), "random": random.PRNGKey(0)}
-    input_channel_spec = jax.ShapeDtypeStruct([len(_MUSICCOCA) + len(_NOTES) + len(_DRUMS) + len(_CFG_CONDITIONING)], jnp.int32)
+    input_channel_spec = jax.ShapeDtypeStruct(
+        [len(_MUSICCOCA) + len(_NOTES) + len(_DRUMS) + len(_CFG_CONDITIONING)],
+        jnp.int32,
+    )
 
-    # Conditioning inputs.
-    cond_tokens = np.concatenate([_MUSICCOCA, _NOTES, _DRUMS, _CFG_CONDITIONING], axis=0) + NUM_RESERVED_TOKENS
+    cond_tokens = (
+        np.concatenate(
+            [_MUSICCOCA, _NOTES, _DRUMS, _CFG_CONDITIONING], axis=0
+        )
+        + NUM_RESERVED_TOKENS
+    )
     block = sl.Sequence.from_values(
         cond_tokens.reshape(1, 1, -1).astype(np.int32)
     )
@@ -109,18 +145,36 @@ def main():
         "top_k": jnp.array([40]),
     }
 
+    if args.full:
+        print(f"Loading production weights from: {checkpoint_path}")
+        flat_params = safetensors_flax.load_file(str(checkpoint_path))
+        unflattened = flaxtu.unflatten_dict({tuple(k.split('/')): v for k, v in flat_params.items()})
+        all_params = unflattened['params']
+    else:
+        # Initialize with random weights.
+        all_params = mrt_system.init(
+            rngs, 1, input_channel_spec, block, training=False, constants=constants,
+            method=mrt_system.init_sampler
+        )['params']
+        print(f"Initialized model with random params (seed=42)")
+
+        from flax.core.meta import unbox
+        flat_params = {'params/' + '/'.join(k): unbox(v) for k, v in flaxtu.flatten_dict(all_params).items()}
+        safetensors_flax.save_file(flat_params, str(outdir / 'random_checkpoint.safetensors'))
+        print(f"Saved random checkpoint to {outdir / 'random_checkpoint.safetensors'}")
+
     def _init_state(params, constants):
-        return mrt_sampler.apply(
-            params, 1, input_channel_spec,
+        return mrt_system.apply(
+            {'params': params}, 1, input_channel_spec,
             constants=constants, training=False, rngs=rngs,
-            method=mrt_sampler.get_initial_state,
+            method=mrt_system.get_initial_state,
         )
 
     def _streaming_step(params, x, constants, state):
-        return mrt_sampler.apply(
-            params, x=x, state=state,
+        return mrt_system.apply(
+            {'params': params}, x=x, state=state,
             constants=constants, training=False, rngs=rngs,
-            method=mrt_sampler.step_with_emits,
+            method=mrt_system.step_with_emits,
             capture_intermediates=True,
         )
 
@@ -130,15 +184,16 @@ def main():
         all_params, block, constants, state
     )
 
-    outdir = REPO_ROOT / 'tests' / 'testdata'
-    outdir.mkdir(exist_ok=True)
     decoder_intermediates = intermediates['intermediates']['depthformer']['decoder']
 
     # Temporal intermediates.
     temporal_inputs = jax.device_get(decoder_intermediates['temporal_inputs'][0])
     temporal_outputs = jax.device_get(decoder_intermediates['temporal_outputs'][0])
-    np.save(outdir / 'jax_fp32_step1_temporal_inputs.npy', temporal_inputs)
-    np.save(outdir / 'jax_fp32_step1_temporal_outputs.npy', temporal_outputs)
+    
+    suffix = "_full" if (args.full and args.model == "mrt2_base") else ""
+    
+    np.save(outdir / f'jax_fp32{suffix}_step1_temporal_inputs.npy', temporal_inputs)
+    np.save(outdir / f'jax_fp32{suffix}_step1_temporal_outputs.npy', temporal_outputs)
     print(f"temporal_inputs:  shape={temporal_inputs.shape}, dtype={temporal_inputs.dtype}")
     print(f"temporal_outputs: shape={temporal_outputs.shape}, dtype={temporal_outputs.dtype}")
 
@@ -151,8 +206,8 @@ def main():
     depth_samples_all = np.stack(
         [jax.device_get(ds) for ds in depth_samples_list], axis=0
     )
-    np.save(outdir / 'jax_fp32_step1_depth_logits.npy', depth_logits_all)
-    np.save(outdir / 'jax_fp32_step1_depth_samples.npy', depth_samples_all)
+    np.save(outdir / f'jax_fp32{suffix}_step1_depth_logits.npy', depth_logits_all)
+    np.save(outdir / f'jax_fp32{suffix}_step1_depth_samples.npy', depth_samples_all)
     print(f"depth_logits:  shape={depth_logits_all.shape}, dtype={depth_logits_all.dtype}")
     print(f"depth_samples: shape={depth_samples_all.shape}, dtype={depth_samples_all.dtype}")
 
@@ -162,7 +217,86 @@ def main():
         sample = depth_samples_all[rvq_idx]
         print(f"  rvq={rvq_idx}: logits[0,0,:5]={logits[0, 0, :5]}, sample[0,0]={sample[0, 0]}")
 
-    print(f"\nSaved all reference data to {outdir}")
+    if args.spectrostream:
+        # 2. Run SpectroStream parity reference.
+        print("\nRunning SpectroStream reference with real weights...")
+        import sys
+        sys.stdout.flush()
+
+        # Load real weights.
+        ss_dec_weights = safetensors_flax.load_file(str(paths.resolve_decoder_weights()))
+        ss_dec_nested = flaxtu.unflatten_dict({tuple(k.split('/')): v for k, v in ss_dec_weights.items()})
+
+        ss_enc_weights = safetensors_flax.load_file(str(paths.resolve_encoder_weights()))
+        ss_enc_nested = flaxtu.unflatten_dict({tuple(k.split('/')): v for k, v in ss_enc_weights.items()})
+
+        ss_params = {
+            'decoder': ss_dec_nested['params']['decoder'],
+            'quantizer': ss_dec_nested['params']['quantizer'],
+            'encoder': ss_enc_nested['params']['encoder'],
+        }
+
+        # Use a dummy waveform with some non-zero values to make it non-trivial.
+        key = jax.random.PRNGKey(42)
+        dummy_waveforms_vals = jax.random.normal(key, (1, 9600, 2), dtype=jnp.float32)
+        dummy_waveforms = sl.Sequence(dummy_waveforms_vals, jnp.ones((1, 9600), dtype=bool))
+
+        print("Generating embeddings reference...")
+        sys.stdout.flush()
+        spectrostream_module = spectrostream_config.make()
+        embeddings = spectrostream_module.apply(
+            {'params': ss_params},
+            waveform=dummy_waveforms,
+            training=False,
+            method=spectrostream_module.waveform_to_embeddings,
+        )
+        embeddings_vals = jax.device_get(embeddings.values)
+        np.save(outdir / 'jax_fp32_ss_embeddings.npy', embeddings_vals)
+        print(f"embeddings: shape={embeddings_vals.shape}, dtype={embeddings_vals.dtype}")
+        sys.stdout.flush()
+
+        print("Generating codes reference...")
+        sys.stdout.flush()
+        codes = spectrostream_module.apply(
+            {'params': ss_params},
+            waveform=dummy_waveforms,
+            training=False,
+            method=spectrostream_module.waveform_to_codes,
+        )
+        # Truncate codes to 16 as JAX does in __call__
+        codes_vals = jax.device_get(codes.values[:, :, :16])
+        np.save(outdir / 'jax_fp32_ss_codes.npy', codes_vals)
+        print(f"codes: shape={codes_vals.shape}, dtype={codes_vals.dtype}")
+        sys.stdout.flush()
+
+        def custom_call_test(self, waveforms, training):
+            codes = self.waveform_to_codes(waveforms, training=training)
+            codes_truncated = codes[:, :, : self.quantizer.config.num_expected_input_codes]
+            output = self.codes_to_waveform(codes_truncated, training=training)
+            return codes, codes_truncated, output
+
+        print("Running JAX SpectroStream end-to-end custom_call_test...")
+        sys.stdout.flush()
+        codes_full, codes_truncated, ss_output = spectrostream_module.apply(
+            {'params': ss_params},
+            waveforms=dummy_waveforms,
+            training=False,
+            method=custom_call_test,
+        )
+
+        codes_full_vals = jax.device_get(codes_full.values)
+        codes_trunc_vals = jax.device_get(codes_truncated.values)
+        ss_output_vals = jax.device_get(ss_output.values)
+
+        print(f"codes_full: shape={codes_full_vals.shape}, mean/max/min: {np.mean(codes_full_vals):.6f} {np.max(codes_full_vals):.6f} {np.min(codes_full_vals):.6f}")
+        print(f"codes_trunc: shape={codes_trunc_vals.shape}, mean/max/min: {np.mean(codes_trunc_vals):.6f} {np.max(codes_trunc_vals):.6f} {np.min(codes_trunc_vals):.6f}")
+        print(f"ss_output: shape={ss_output_vals.shape}, mean/max/min: {np.mean(ss_output_vals):.6f} {np.max(ss_output_vals):.6f} {np.min(ss_output_vals):.6f}")
+        sys.stdout.flush()
+
+        np.save(outdir / 'jax_fp32_ss_output.npy', ss_output_vals)
+        np.save(outdir / 'jax_fp32_ss_input.npy', jax.device_get(dummy_waveforms_vals))
+
+        print(f"\nSaved all reference data to {outdir}")
 
 
 if __name__ == '__main__':
