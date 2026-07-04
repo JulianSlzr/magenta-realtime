@@ -100,9 +100,9 @@ class TestPrefillCorrectness(unittest.TestCase):
         prefill_seq = mx.zeros((1, num_prefill_frames, num_codebooks), dtype=mx.int32)
         prefill_seq = prefill_seq + token_offsets
 
-        # Prefill loop: process N-1 frames
+        # Prefill loop: process all N frames
         print(f"Prefilling {num_prefill_frames} frames...")
-        for step in range(num_prefill_frames - 1):
+        for step in range(num_prefill_frames):
             prev_token = prefill_seq[:, step:step+1, :]
             step_constants = self.constants | {'forced_tokens': prev_token}
             y, state = sampler.step(
@@ -112,13 +112,6 @@ class TestPrefillCorrectness(unittest.TestCase):
                 constants=step_constants,
             )
             mx.eval(y.values, state)
-
-        # Seed previous_frame with the last token without calling the model
-        enc_state, prev_out, samp_state, delay = state
-        final_token = prefill_seq[:, num_prefill_frames-1:num_prefill_frames, :]
-        new_prev_out = sl.Sequence.from_values(final_token)
-        state = (enc_state, new_prev_out, samp_state, delay)
-        mx.eval(state)
 
         # Capture state
         flat_state_saved, structure = _flatten_state(state)
@@ -147,6 +140,48 @@ class TestPrefillCorrectness(unittest.TestCase):
 
         print("  Save/Load state bit-exactness verified. ✓")
 
+
+    def test_prefill_vs_autoregressive_parity(self):
+        """Test that prefilling with generated tokens yields identical continuation to pure autoregressive."""
+        input_spec = sl.ChannelSpec(shape=[12 + 128 + 1 + 3], dtype=mx.int32)
+        sampler = self.mrt_sampler.layers[0]
+
+        # 1. Pure Autoregressive Generation (10 frames)
+        state_ar = sampler.get_initial_state(1, input_spec, constants=self.constants)
+        
+        ar_tokens = []
+        ar_outputs = []
+        for _ in range(10):
+            y, state_ar = sampler.step(x=self.block, state=state_ar, training=False, constants=self.constants)
+            mx.eval(y.values, state_ar)
+            ar_tokens.append(np.array(y.values))
+            ar_outputs.append(np.array(y.values))
+
+        # 2. Prefilled Generation
+        # We will prefill the first 5 frames using forced_tokens, then autoregressively generate the next 5
+        num_prefill = 5
+        state_pf = sampler.get_initial_state(1, input_spec, constants=self.constants)
+
+        # Prefill loop: process all N frames via step() with forced_tokens
+        for step in range(num_prefill):
+            prev_token = mx.array(ar_tokens[step])
+            step_constants = self.constants | {'forced_tokens': prev_token}
+            y, state_pf = sampler.step(x=self.block, state=state_pf, training=False, constants=step_constants)
+            mx.eval(y.values, state_pf)
+
+        # Autoregressive generation for the remaining frames
+        pf_outputs = []
+        for step in range(num_prefill, 10):
+            y, state_pf = sampler.step(x=self.block, state=state_pf, training=False, constants=self.constants)
+            mx.eval(y.values, state_pf)
+            pf_outputs.append(np.array(y.values))
+
+        # 3. Compare outputs
+        # The outputs from the prefilled run should exactly match the outputs from the pure AR run (frames 5-9)
+        for i, (ar_out, pf_out) in enumerate(zip(ar_outputs[num_prefill:], pf_outputs)):
+            npt.assert_array_equal(ar_out, pf_out, err_msg=f"Outputs diverged at frame {num_prefill + i}")
+
+        print("  Prefill vs Autoregressive bit-exactness verified. ✓")
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

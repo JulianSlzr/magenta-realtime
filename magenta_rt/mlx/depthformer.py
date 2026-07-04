@@ -686,6 +686,8 @@ class MultivariateDecoder(sl.Emitting):
     if forced_tokens is not None and forced_tokens.shape[1] > 0:
       forced_tokens_uint32 = forced_tokens.astype(mx.uint32)
       depth_samples = sl.Sequence.from_values(forced_tokens_uint32)
+      for _ in range(num_active_codebooks):
+          rng = mx.stack([mx.random.split(_rng)[1] for _rng in rng])
       state = (rng, depth_samples, temporal_state, step + 1)
       return depth_samples, state, None
 
