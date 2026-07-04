@@ -30,7 +30,7 @@ LOG_FILE = "outputs/bench_track/benchmark_log.jsonl"
 
 def main():
     p = argparse.ArgumentParser(description="Show benchmark history")
-    p.add_argument("--samples", action="store_true", help="Show last-10 audio samples")
+    p.add_argument("--hide-samples", action="store_true", help="Hide last-10 audio samples")
     p.add_argument("--last", type=int, default=None, help="Show only last N runs")
     args = p.parse_args()
 
@@ -81,7 +81,7 @@ def main():
         f" {'─' * 16}"
     )
 
-    for r in records:
+    for i, r in enumerate(records):
         lat = r.get("latency", {})
         status_icon = "✅" if r.get("status") == "WITHIN BUDGET" else "❌"
         pre_ms = lat.get('prefill_avg_ms', 0)
@@ -111,7 +111,17 @@ def main():
                 extra += f"  {note}" if extra else note
             print(f"  {'':>20}↳ {extra}")
 
-        if args.samples:
+        # Check parity against previous run
+        if i > 0 and not args.hide_samples:
+            prev_s = records[i-1].get("last_10_samples", {})
+            curr_s = r.get("last_10_samples", {})
+            if prev_s and curr_s:
+                if prev_s.get("L") == curr_s.get("L") and prev_s.get("R") == curr_s.get("R"):
+                    print(f"  {'':>20}Audio Parity: MATCH (Matches previous run)")
+                else:
+                    print(f"  {'':>20}Audio Parity: MISMATCH (Differs from previous run) ⚠️")
+
+        if not args.hide_samples:
             s = r.get("last_10_samples", {})
             l_vals = s.get("L", [])
             r_vals = s.get("R", [])

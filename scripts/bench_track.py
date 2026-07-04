@@ -74,8 +74,8 @@ def parse_output(text):
     """Extract latency stats and last-10 samples from benchmark stdout."""
     latency = {}
     for key, pat in [
-        ("prefill_avg_ms", r"Prefill Avg:\s+([\d.]+)\s+ms"),
-        ("avg_ms",        r"Generate Avg:\s+([\d.]+)\s+ms"),
+        ("prefill_avg_ms", r"Prefill Avg:\s*([\d.]+)\s+ms"),
+        ("avg_ms",        r"Generate Avg:\s*([\d.]+)\s+ms"),
         ("median_ms",     r"Median:\s+([\d.]+)\s+ms"),
         ("min_ms",        r"Min:\s+([\d.]+)\s+ms"),
         ("max_ms",        r"Max:\s+([\d.]+)\s+ms"),
